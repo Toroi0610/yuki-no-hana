@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雪の花 — 雪の結晶あそび</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #070d24; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; touch-action: none; }
+  .hud {
+    position: fixed; color: #aebfe0; user-select: none; -webkit-user-select: none;
+    pointer-events: none; font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+    z-index: 2;
+  }
+  #title { top: 20px; left: 24px; }
+  #title h1 {
+    margin: 0; font-family: "Hiragino Mincho ProN", "Yu Mincho", serif;
+    font-weight: 600; font-size: 22px; letter-spacing: .35em; color: #e9f2ff;
+  }
+  #title p { margin: 6px 0 0; font-size: 12px; letter-spacing: .08em; opacity: .75; }
+  #count { top: 24px; right: 24px; font-size: 12px; letter-spacing: .15em; opacity: .85; }
+  #foot  { bottom: 16px; left: 24px; font-size: 11px; letter-spacing: .08em; opacity: .5; }
+  #sound {
+    position: fixed; bottom: 14px; right: 18px; z-index: 3; cursor: pointer;
+    background: rgba(20, 30, 60, .55); border: 1px solid rgba(150, 180, 230, .25);
+    color: #cddcf5; font: 11px/1 "Hiragino Kaku Gothic ProN", sans-serif;
+    letter-spacing: .1em; padding: 9px 14px; border-radius: 999px;
+  }
+  #sound:hover { background: rgba(30, 45, 85, .7); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud" id="title"><h1>雪の花</h1><p>クリックすると、雪の結晶が育つ</p></div>
+<div class="hud" id="count">育てた雪の結晶 0 こ</div>
+<div class="hud" id="foot">F キー・クリックで全画面 ／ R キーでリセット</div>
+<button id="sound">音: ON</button>
+<script>
+"use strict";
+window.__lastError = null;
+window.addEventListener("error", function(e){ window.__lastError = String(e.message); });
+
+var REDUCED = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+var canvas = document.getElementById("c");
+var ctx = canvas.getContext("2d");
+var countEl = document.getElementById("count");
+var soundBtn = document.getElementById("sound");
+
+var W = 0, H = 0, DPR = 1;
+var bgCanvas = null;
+var stars = [], ambient = [], flakes = [], bursts = [], sparkles = [];
+var total = 0;
+var muted = false;
+var audioCtx = null;
+
+function rand(a, b){ return a + Math.random() * (b - a); }
+function clamp01(v){ return v < 0 ? 0 : (v > 1 ? 1 : v); }
+function easeOutCubic(t){ return 1 - Math.pow(1 - t, 3); }
+
+function resize(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  buildBackground();
+  buildSky();
+}
+
+function buildBackground(){
+  bgCanvas = document.createElement("canvas");
+  bgCanvas.width = Math.round(W * DPR);
+  bgCanvas.height = Math.round(H * DPR);
+  var b = bgCanvas.getContext("2d");
+  b.setTransform(DPR, 0, 0, DPR, 0, 0);
+  var g = b.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#060b20");
+  g.addColorStop(0.55, "#0c1430");
+  g.addColorStop(1, "#16204a");
+  b.fillStyle = g; b.fillRect(0, 0, W, H);
+  var mx = W * 0.82, my = H * 0.18;
+  var mg = b.createRadialGradient(mx, my, 0, mx, my, Math.min(W, H) * 0.5);
+  mg.addColorStop(0, "rgba(190,210,255,0.10)");
+  mg.addColorStop(1, "rgba(190,210,255,0)");
+  b.fillStyle = mg; b.fillRect(0, 0, W, H);
+  var vg = b.createRadialGradient(W/2, H/2, Math.min(W,H)*0.35, W/2, H/2, Math.max(W,H)*0.75);
+  vg.addColorStop(0, "rgba(0,0,8,0)");
+  vg.addColorStop(1, "rgba(0,0,10,0.42)");
+  b.fillStyle = vg; b.fillRect(0, 0, W, H);
+}
+
+function buildSky(){
+  stars = [];
+  var n = Math.round((W * H) / 9000);
+  for (var i = 0; i < n; i++){
+    stars.push({ x: Math.random()*W, y: Math.random()*H*0.85,
+      r: rand(0.4, 1.4), ph: rand(0, Math.PI*2), sp: rand(0.4, 1.6), a: rand(0.25, 0.8) });
+  }
+  ambient = [];
+  var m = REDUCED ? 12 : 55;
+  for (var j = 0; j < m; j++){
+    ambient.push({ x: Math.random()*W, y: Math.random()*H,
+      r: rand(0.6, 2.2), vy: rand(6, 22), ph: rand(0, Math.PI*2), sw: rand(6, 20), a: rand(0.15, 0.5) });
+  }
+}
+
+function makeFlake(x, y){
+  var base = Math.min(W, H);
+  var R = rand(0.09, 0.17) * base;
+  var tiers = [];
+  var n = 2 + Math.floor(Math.random() * 3); // 2〜4段の横枝
+  for (var k = 0; k < n; k++){
+    var t = 0.28 + 0.6 * (k / Math.max(1, n - 1)) + rand(-0.04, 0.04);
+    tiers.push({
+      t: clamp01(t),
+      lenFrac: rand(0.30, 0.5) * (1 - 0.55 * (k / Math.max(1, n - 1))),
+      angOff: rand(-0.12, 0.12),
+      hasSub: Math.random() < 0.55,
+      subT: rand(0.45, 0.7),
+      subFrac: rand(0.3, 0.45)
+    });
+  }
+  var jitters = [];
+  for (var i = 0; i < 6; i++) jitters.push(rand(-0.05, 0.05));
+  return {
+    x: x, y: y, R: R, tiers: tiers, jitters: jitters,
+    lw: rand(1.1, 2.1),
+    gold: Math.random() < 0.06,           // 6%の確率で金縁の結晶
+    tipCrystal: Math.random() < 0.65,
+    centerPlate: Math.random() < 0.45,
+    born: performance.now(),
+    dur: REDUCED ? 120 : rand(1700, 2600),
+    rot0: rand(0, Math.PI * 2),
+    rotSp: REDUCED ? 0 : rand(-0.12, 0.12),
+    state: "grow", matureAt: 0,
+    dwell: rand(1400, 3200),
+    vy: 0, phase: rand(0, Math.PI * 2),
+    nextSpark: performance.now() + rand(500, 1500),
+    alpha: 0
+  };
+}
+
+function spawnAt(x, y, withSound){
+  var f = makeFlake(x, y);
+  flakes.push(f);
+  total++;
+  countEl.textContent = "育てた雪の結晶 " + total + " こ";
+  if (flakes.length > 14){ // 多すぎたら最古の結晶から舞い降ろす
+    for (var i = 0; i < flakes.length; i++){
+      if (flakes[i].state !== "fall"){ flakes[i].state = "fall"; flakes[i].vy = 90; break; }
+    }
+  }
+  var nb = REDUCED ? 0 : 12;
+  for (var j = 0; j < nb; j++){
+    var a = rand(0, Math.PI * 2), sp = rand(20, 90);
+    bursts.push({ x: x, y: y, vx: Math.cos(a)*sp, vy: Math.sin(a)*sp,
+      born: performance.now(), life: rand(500, 900), r: rand(0.8, 2) });
+  }
+  if (withSound && !muted) chime();
+}
+
+var NOTES = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5]; // ハ長音階
+function chime(){
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    var t = audioCtx.currentTime;
+    var f = NOTES[Math.floor(Math.random() * NOTES.length)];
+    var o1 = audioCtx.createOscillator(), g1 = audioCtx.createGain();
+    o1.type = "sine"; o1.frequency.value = f;
+    g1.gain.setValueAtTime(0.0001, t);
+    g1.gain.exponentialRampToValueAtTime(0.055, t + 0.02);
+    g1.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
+    o1.connect(g1); g1.connect(audioCtx.destination);
+    o1.start(t); o1.stop(t + 1.6);
+    var o2 = audioCtx.createOscillator(), g2 = audioCtx.createGain();
+    o2.type = "sine"; o2.frequency.value = f * 2.003;
+    g2.gain.setValueAtTime(0.0001, t);
+    g2.gain.exponentialRampToValueAtTime(0.018, t + 0.02);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+    o2.connect(g2); g2.connect(audioCtx.destination);
+    o2.start(t); o2.stop(t + 1.2);
+  } catch(e) {}
+}
+
+var lastT = performance.now();
+function frame(now){
+  var dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+  update(now, dt);
+  draw(now);
+  requestAnimationFrame(frame);
+}
+
+function update(now, dt){
+  for (var i = 0; i < ambient.length; i++){
+    var s = ambient[i];
+    s.y += s.vy * dt;
+    s.x += Math.sin(now / 1000 * 0.5 + s.ph) * s.sw * dt;
+    if (s.y > H + 4){ s.y = -4; s.x = Math.random() * W; }
+    if (s.x < -4) s.x = W + 4; else if (s.x > W + 4) s.x = -4;
+  }
+  for (var j = flakes.length - 1; j >= 0; j--){
+    var f = flakes[j];
+    var age = now - f.born;
+    if (f.state === "grow"){
+      f.alpha = clamp01(age / (f.dur * 0.4));
+      if (age >= f.dur){ f.state = "mature"; f.matureAt = now; }
+    } else if (f.state === "mature"){
+      f.alpha = 1;
+      if (!REDUCED && now - f.matureAt > f.dwell) f.state = "fall";
+      if (now >= f.nextSpark){
+        f.nextSpark = now + rand(700, 2200);
+        var arm = Math.floor(Math.random() * 6);
+        var tt = rand(0.25, 1);
+        var a = f.rot0 + arm * Math.PI / 3 + f.jitters[arm];
+        sparkles.push({ f: f, lx: Math.cos(a) * f.R * tt, ly: Math.sin(a) * f.R * tt,
+          born: now, life: 650, size: rand(5, 11) });
+      }
+    } else { // fall
+      f.vy += 14 * dt;
+      f.y += f.vy * dt;
+      f.x += Math.sin(now / 1000 * 1.2 + f.phase) * 14 * dt;
+      if (f.y > H * 0.8) f.alpha = clamp01((H + 30 - f.y) / (H * 0.2));
+      if (f.y - f.R > H + 60){ flakes.splice(j, 1); continue; }
+    }
+    if (f.state !== "fall") f.rot0 += f.rotSp * dt;
+  }
+  for (var k = bursts.length - 1; k >= 0; k--){
+    var b = bursts[k];
+    if (now - b.born > b.life){ bursts.splice(k, 1); continue; }
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    b.vx *= (1 - 1.5 * dt); b.vy *= (1 - 1.5 * dt);
+  }
+  for (var m = sparkles.length - 1; m >= 0; m--){
+    if (now - sparkles[m].born > sparkles[m].life) sparkles.splice(m, 1);
+  }
+}
+
+function draw(now){
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(bgCanvas, 0, 0, W, H);
+  var i, s;
+  for (i = 0; i < stars.length; i++){
+    s = stars[i];
+    var a = s.a * (0.55 + 0.45 * Math.sin(now / 1000 * s.sp + s.ph));
+    ctx.fillStyle = "rgba(200,220,255," + a.toFixed(3) + ")";
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+  }
+  for (i = 0; i < ambient.length; i++){
+    s = ambient[i];
+    ctx.fillStyle = "rgba(215,230,250," + s.a.toFixed(3) + ")";
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+  }
+  for (i = 0; i < flakes.length; i++) drawFlake(flakes[i], now);
+  for (i = 0; i < sparkles.length; i++){
+    var sp = sparkles[i];
+    var f = sp.f;
+    var p = clamp01((now - sp.born) / sp.life);
+    var sa = Math.sin(Math.PI * p);
+    var cr = Math.cos(f.rot0), sr = Math.sin(f.rot0);
+    var wx = f.x + sp.lx * cr - sp.ly * sr;
+    var wy = f.y + sp.lx * sr + sp.ly * cr;
+    var L = sp.size * (0.4 + 0.6 * sa);
+    ctx.strokeStyle = "rgba(255,243,210," + (sa * 0.9).toFixed(3) + ")";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(wx - L, wy); ctx.lineTo(wx + L, wy);
+    ctx.moveTo(wx, wy - L); ctx.lineTo(wx, wy + L);
+    ctx.stroke();
+  }
+  for (i = 0; i < bursts.length; i++){
+    var b = bursts[i];
+    var pb = clamp01((now - b.born) / b.life);
+    ctx.fillStyle = "rgba(220,235,255," + ((1 - pb) * 0.8).toFixed(3) + ")";
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawFlake(f, now){
+  var prog = clamp01((now - f.born) / f.dur);
+  var eased = easeOutCubic(prog);
+  var a = f.alpha;
+  if (a <= 0.01) return;
+  ctx.save();
+  ctx.translate(f.x, f.y);
+  ctx.rotate(f.rot0);
+  ctx.lineCap = "round";
+  var dMax = 0.25; // 6本の腕が順に blooming する遅延
+  for (var i = 0; i < 6; i++){
+    var d = i * (dMax / 5);
+    var ap = easeOutCubic(clamp01((eased - d) / (1 - dMax)));
+    if (ap <= 0.001) continue;
+    var ang = i * Math.PI / 3 + f.jitters[i];
+    var L = f.R * ap;
+    var ca = Math.cos(ang), sa = Math.sin(ang);
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(ca * L, sa * L);
+    for (var ti = 0; ti < f.tiers.length; ti++){
+      var tr = f.tiers[ti];
+      var local = clamp01((ap - tr.t) / 0.3);
+      if (local <= 0.01) continue;
+      var ox = ca * L * tr.t, oy = sa * L * tr.t;
+      var sl = f.R * tr.lenFrac * local;
+      for (var sgn = 1; sgn >= -1; sgn -= 2){
+        var a2 = ang + sgn * (Math.PI / 3 + tr.angOff);
+        var c2 = Math.cos(a2), s2 = Math.sin(a2);
+        ctx.moveTo(ox, oy); ctx.lineTo(ox + c2 * sl, oy + s2 * sl);
+        if (tr.hasSub){
+          var sub = clamp01((local - tr.subT) / 0.35);
+          if (sub > 0.01){
+            var sx = ox + c2 * sl * tr.subT, sy = oy + s2 * sl * tr.subT;
+            var a3 = a2 + sgn * (Math.PI / 3);
+            var c3 = Math.cos(a3), s3 = Math.sin(a3);
+            var sl2 = f.R * tr.lenFrac * tr.subFrac * sub;
+            ctx.moveTo(sx, sy); ctx.lineTo(sx + c3 * sl2, sy + s3 * sl2);
+          }
+        }
+      }
+    }
+    if (f.tipCrystal && ap > 0.85){
+      var ts = (ap - 0.85) / 0.15;
+      var tx = ca * L, ty = sa * L;
+      var cs = f.R * 0.05 * ts;
+      ctx.moveTo(tx - cs, ty); ctx.lineTo(tx, ty - cs);
+      ctx.lineTo(tx + cs, ty); ctx.lineTo(tx, ty + cs);
+      ctx.closePath();
+    }
+    ctx.strokeStyle = "rgba(150,190,255," + (0.10 * a).toFixed(3) + ")";
+    ctx.lineWidth = f.lw * 2.8;
+    ctx.stroke();
+    ctx.strokeStyle = f.gold
+      ? "rgba(255,238,200," + (0.92 * a).toFixed(3) + ")"
+      : "rgba(226,240,255," + (0.92 * a).toFixed(3) + ")";
+    ctx.lineWidth = f.lw;
+    ctx.stroke();
+  }
+  if (f.centerPlate){
+    var cpl = f.R * 0.07 * eased;
+    ctx.beginPath();
+    for (var k = 0; k < 6; k++){
+      var ang2 = k * Math.PI / 3;
+      var px = Math.cos(ang2) * cpl, py = Math.sin(ang2) * cpl;
+      if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = "rgba(226,240,255," + (0.7 * a).toFixed(3) + ")";
+    ctx.lineWidth = f.lw * 0.8;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function toggleFullscreen(){
+  if (!document.fullscreenElement){
+    document.documentElement.requestFullscreen().catch(function(){});
+  } else {
+    document.exitFullscreen().catch(function(){});
+  }
+}
+var fsOnce = false;
+var fsBtn = document.createElement("button");
+fsBtn.id = "fs";
+fsBtn.textContent = "全画面";
+fsBtn.style.cssText = "position:fixed;bottom:52px;right:18px;z-index:3;cursor:pointer;background:rgba(20,30,60,.55);border:1px solid rgba(150,180,230,.25);color:#cddcf5;font:11px/1 'Hiragino Kaku Gothic ProN',sans-serif;letter-spacing:.1em;padding:9px 14px;border-radius:999px;";
+fsBtn.addEventListener("click", function(){ toggleFullscreen(); fsBtn.blur(); });
+document.body.appendChild(fsBtn);
+document.addEventListener("fullscreenchange", function(){
+  fsBtn.textContent = document.fullscreenElement ? "全画面を終える" : "全画面";
+});
+canvas.addEventListener("pointerdown", function(e){
+  spawnAt(e.clientX, e.clientY, true);
+  if (!fsOnce){ fsOnce = true; toggleFullscreen(); }
+});
+window.addEventListener("keydown", function(e){
+  if (e.key === "r" || e.key === "R"){
+    flakes = []; sparkles = []; bursts = [];
+  }
+  if (e.key === "f" || e.key === "F"){
+    toggleFullscreen();
+  }
+});
+soundBtn.addEventListener("click", function(){
+  muted = !muted;
+  soundBtn.textContent = muted ? "音: OFF" : "音: ON";
+});
+window.addEventListener("resize", resize);
+
+// テスト・デバッグ用の公開関数
+window.__spawn = function(x, y){ spawnAt(x, y, false); };
+
+resize();
+// 初回表示から空でない印象にするため、3個の結晶を順に咲かせる
+var openers = [[0.30, 0.38], [0.62, 0.30], [0.48, 0.62]];
+for (var oi = 0; oi < openers.length; oi++){
+  window.__spawn(W * openers[oi][0], H * openers[oi][1]);
+  flakes[flakes.length - 1].born -= oi * 600;
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
